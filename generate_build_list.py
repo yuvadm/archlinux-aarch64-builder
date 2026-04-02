@@ -1488,9 +1488,10 @@ if __name__ == "__main__":
         # Separate packages that need updates vs rebuilds
         rebuild_packages = []
         update_packages = []
+        newer_by_name = {pkg['name']: pkg for pkg in newer_packages}
         for pkg_name in args.packages:
-            if pkg_name in newer_packages:
-                pkg = newer_packages[pkg_name]
+            if pkg_name in newer_by_name:
+                pkg = newer_by_name[pkg_name]
                 if pkg.get('version') == pkg.get('current_version'):
                     rebuild_packages.append(pkg_name)
                 else:
