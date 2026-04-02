@@ -477,7 +477,7 @@ echo "$fullver"
     basenames_in_build = {pkg.get('basename', pkg['name']) for pkg in all_packages}
     for basename in basenames_in_build:
         # Common split package suffixes
-        for suffix in ['-headers', '-docs', '-devel', '-dev']:
+        for suffix in SPLIT_PACKAGE_SUFFIXES:
             split_name = basename + suffix
             if split_name not in build_list_provides:
                 build_list_provides[split_name] = basename
@@ -1397,15 +1397,7 @@ if __name__ == "__main__":
                     # Add common split package patterns for packages in build list
                     basenames_in_build = {pkg.get('basename', pkg['name']) for pkg in newer_packages}
                     for basename in basenames_in_build:
-                        for suffix in ['-headers', '-docs', '-devel', '-dev']:
-                            split_name = basename + suffix
-                            if split_name not in build_list_provides:
-                                build_list_provides[split_name] = basename
-                    
-                    # Add common split package patterns for packages in build list
-                    basenames_in_build = {pkg.get('basename', pkg['name']) for pkg in newer_packages}
-                    for basename in basenames_in_build:
-                        for suffix in ['-headers', '-docs', '-devel', '-dev']:
+                        for suffix in SPLIT_PACKAGE_SUFFIXES:
                             split_name = basename + suffix
                             if split_name not in build_list_provides:
                                 build_list_provides[split_name] = basename
