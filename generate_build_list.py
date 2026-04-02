@@ -740,436 +740,161 @@ def preserve_package_order(packages, ordered_names):
     
     return ordered_packages
 
-def find_strongly_connected_components(graph):
-    """
-    Find strongly connected components using Tarjan's algorithm.
-    Returns list of SCCs, each SCC is a list of nodes.
-    """
-    index_counter = [0]
-    stack = []
-    lowlinks = {}
-    index = {}
-    on_stack = {}
-    sccs = []
-    
-    def strongconnect(node):
-        index[node] = index_counter[0]
-        lowlinks[node] = index_counter[0]
-        index_counter[0] += 1
-        stack.append(node)
-        on_stack[node] = True
-        
-        for successor in graph.get(node, []):
-            if successor not in index:
-                strongconnect(successor)
-                lowlinks[node] = min(lowlinks[node], lowlinks[successor])
-            elif on_stack.get(successor, False):
-                lowlinks[node] = min(lowlinks[node], index[successor])
-        
-        if lowlinks[node] == index[node]:
-            component = []
-            while True:
-                w = stack.pop()
-                on_stack[w] = False
-                component.append(w)
-                if w == node:
-                    break
-            sccs.append(component)
-    
-    for node in graph:
-        if node not in index:
-            strongconnect(node)
-    
-    return sccs
-
 def sort_by_build_order(packages, all_x86_packages=None, all_target_packages=None):
     """
     Sort packages by dependency order using topological sort with proper cycle detection.
+    Uses networkx for graph algorithms (SCC detection, topological generations).
     """
-    from collections import defaultdict, deque
-    
-    # Create package name to package mapping
+    import networkx as nx
+
     pkg_map = {pkg['name']: pkg for pkg in packages}
-    
+
     # Build provides mapping from ALL packages (x86_64 + target) for dependency resolution
     all_provides = {}
     if all_x86_packages and all_target_packages:
         for pkg_dict in [all_x86_packages, all_target_packages]:
             for pkg_name, pkg_data in pkg_dict.items():
                 basename = pkg_data.get('basename', pkg_name)
-                all_provides[pkg_name] = basename  # Map package name to basename
+                all_provides[pkg_name] = basename
                 all_provides[basename] = basename
                 for provide in pkg_data.get('provides', []):
                     provide_name = provide.split('=')[0].strip()
-                    all_provides[provide_name] = basename  # Map provides to basename
-    
+                    all_provides[provide_name] = basename
+
     # Add common split package patterns for packages in build list
-    # This handles cases like linux providing linux-headers, linux-docs, etc.
     basenames_in_build = {pkg.get('basename', pkg['name']) for pkg in packages}
     for basename in basenames_in_build:
-        # Common split package suffixes
-        for suffix in ['-headers', '-docs', '-devel', '-dev']:
+        for suffix in SPLIT_PACKAGE_SUFFIXES:
             split_name = basename + suffix
             if split_name not in all_provides:
                 all_provides[split_name] = basename
-    
-    # Build dependency graph - only consider packages in our build list
-    graph = defaultdict(set)  # pkg -> set of packages that depend on it
-    reverse_graph = defaultdict(set)  # pkg -> set of packages it depends on
-    in_degree = defaultdict(int)  # pkg -> number of dependencies
-    
-    # Initialize in_degree for all packages
-    for pkg in packages:
-        in_degree[pkg['name']] = 0
-    
-    # Build the dependency graph
-    for pkg in packages:
+
+    def _resolve_dep(dep_name):
+        """Resolve a dependency name to a build-list package name, or None."""
+        if dep_name in pkg_map:
+            return dep_name
+        if dep_name in all_provides and all_provides[dep_name] in pkg_map:
+            return all_provides[dep_name]
+        return None
+
+    def _get_all_deps(pkg):
+        """Get deduplicated resolved dependency names within the build list."""
+        seen = set()
         pkg_name = pkg['name']
-        
-        # Collect all dependencies
-        all_deps = []
         for dep_type in ['depends', 'makedepends', 'checkdepends']:
-            all_deps.extend(pkg.get(dep_type, []))
-        
-        # Process each dependency (remove duplicates to avoid counting same dependency multiple times)
-        seen_deps = set()
-        for dep_str in all_deps:
-            # Extract package name (remove version constraints)
-            dep_name = extract_dep_name(dep_str)
-            if dep_name in seen_deps or dep_name == pkg_name:  # Skip duplicates and self-deps
-                continue
-            seen_deps.add(dep_name)
-            
-            # Resolve provides relationships
-            provider_pkg = None
-            if dep_name in pkg_map:
-                provider_pkg = dep_name
-            elif dep_name in all_provides:
-                provider_pkg = all_provides[dep_name]
-            
-            # Create edge if dependency provider is in our build list
-            if provider_pkg and provider_pkg in pkg_map and provider_pkg != pkg_name:
-                # provider_pkg must be built before pkg_name
-                graph[provider_pkg].add(pkg_name)
-                reverse_graph[pkg_name].add(provider_pkg)
-                in_degree[pkg_name] += 1
-    
-    # Add transitive dependencies for packages not in build list
-    for pkg in packages:
-        pkg_name = pkg['name']
-        
-        # Check ALL dependency types that are NOT in our build list
-        all_deps = []
-        for dep_type in ['depends', 'makedepends', 'checkdepends']:
-            all_deps.extend(pkg.get(dep_type, []))
-        
-        for dep_str in all_deps:
-            dep_name = extract_dep_name(dep_str)
-            
-            # Skip if dep is in our build list (already handled)
-            if dep_name in pkg_map:
-                continue
-                
-            # Look up dep in full package databases
-            dep_pkg = None
-            if all_x86_packages and dep_name in all_x86_packages:
-                dep_pkg = all_x86_packages[dep_name]
-            elif all_target_packages and dep_name in all_target_packages:
-                dep_pkg = all_target_packages[dep_name]
-                
-            if dep_pkg:
-                # Check what this dependency depends on
-                for transitive_dep_str in dep_pkg.get('depends', []):
-                    transitive_dep_name = extract_dep_name(transitive_dep_str)
-                    
-                    # If the transitive dependency IS in our build list, create edge
-                    if transitive_dep_name in pkg_map and transitive_dep_name != pkg_name:
-                        # Only increment in_degree if this is a NEW edge
-                        if transitive_dep_name not in reverse_graph[pkg_name]:
-                            graph[transitive_dep_name].add(pkg_name)
-                            reverse_graph[pkg_name].add(transitive_dep_name)
-                            in_degree[pkg_name] += 1
-    
-    # Find strongly connected components (cycles)
-    sccs = find_strongly_connected_components(reverse_graph)
-    
-    # Identify actual cycles (SCCs with more than one node or self-loops)
-    cycles = []
-    cycle_map = {}  # pkg_name -> cycle_id
-    
-    for scc in sccs:
-        if len(scc) > 1 or (len(scc) == 1 and scc[0] in reverse_graph.get(scc[0], set())):
-            cycle_id = len(cycles)
-            cycles.append(scc)
-            for pkg_name in scc:
-                cycle_map[pkg_name] = cycle_id
-    
-    # Sort cycles by external dependency count (most depended upon first)
-    if cycles:
-        cycle_external_deps = []
-        for cycle_id, cycle_pkgs in enumerate(cycles):
-            external_dep_count = 0
-            cycle_pkg_set = set(cycle_pkgs)
-            
-            # Count how many packages outside this cycle depend on packages in this cycle
-            for pkg in packages:
-                if pkg['name'] in cycle_pkg_set:
-                    continue  # Skip packages in the same cycle
-                
-                # Check if this external package depends on any package in the cycle
-                all_deps = []
-                for dep_type in ['depends', 'makedepends', 'checkdepends']:
-                    all_deps.extend(pkg.get(dep_type, []))
-                
-                for dep_str in all_deps:
-                    dep_name = extract_dep_name(dep_str)
-                    
-                    # Resolve provides relationships
-                    provider_pkg = None
-                    if dep_name in pkg_map:
-                        provider_pkg = dep_name
-                    elif dep_name in all_provides:
-                        provider_pkg = all_provides[dep_name]
-                    
-                    # If dependency resolves to a package in this cycle, count it
-                    if provider_pkg and provider_pkg in cycle_pkg_set:
-                        external_dep_count += 1
-                        break  # Only count each external package once per cycle
-            
-            cycle_external_deps.append((cycle_id, external_dep_count, cycle_pkgs))
-        
-        # Sort cycles by external dependency count (descending - most depended upon first)
-        cycle_external_deps.sort(key=lambda x: x[1], reverse=True)
-        
-        # Reorder cycles based on priority
-        cycles = [cycle_pkgs for _, _, cycle_pkgs in cycle_external_deps]
-        
-        # Rebuild cycle_map with new ordering
-        cycle_map = {}
-        for cycle_id, cycle_pkgs in enumerate(cycles):
-            for pkg_name in cycle_pkgs:
-                cycle_map[pkg_name] = cycle_id
-    
-    # Process cycles, but first check for external dependencies
-    result = []
-    current_stage = 0
-    processed_packages = set()
-    sequence_counter = 0
-    
-    external_deps_for_cycles = set()
-    for cycle_id, cycle_pkgs in enumerate(cycles):
-        for pkg_name in cycle_pkgs:
-            pkg = pkg_map[pkg_name]
-            all_deps = []
-            for dep_type in ['depends', 'makedepends', 'checkdepends']:
-                all_deps.extend(pkg.get(dep_type, []))
-            
-            for dep_str in all_deps:
+            for dep_str in pkg.get(dep_type, []):
                 dep_name = extract_dep_name(dep_str)
-                
-                # Find the provider
-                provider_pkg = None
-                if dep_name in pkg_map:
-                    provider_pkg = dep_name
-                elif dep_name in all_provides:
-                    provider_pkg = all_provides[dep_name]
-                
-                # If dependency is outside all cycles, it's an external dependency
-                if provider_pkg and provider_pkg in pkg_map and provider_pkg != pkg_name:
-                    is_in_any_cycle = any(provider_pkg in cycle for cycle in cycles)
-                    if not is_in_any_cycle:
-                        external_deps_for_cycles.add(provider_pkg)
-    
-    # Recursively expand external deps to include all their transitive dependencies
-    # within the build list (so they're all built before the cycles)
-    cycle_pkg_set = set()
-    for cycle_pkgs in cycles:
-        cycle_pkg_set.update(cycle_pkgs)
-    
-    changed = True
-    while changed:
-        changed = False
-        for pkg_name in list(external_deps_for_cycles):
-            pkg = pkg_map[pkg_name]
-            all_deps = []
-            for dep_type in ['depends', 'makedepends', 'checkdepends']:
-                all_deps.extend(pkg.get(dep_type, []))
-            for dep_str in all_deps:
-                dep_name = extract_dep_name(dep_str)
-                provider_pkg = None
-                if dep_name in pkg_map:
-                    provider_pkg = dep_name
-                elif dep_name in all_provides:
-                    provider_pkg = all_provides[dep_name]
-                if (provider_pkg and provider_pkg in pkg_map and 
-                    provider_pkg not in external_deps_for_cycles and
-                    provider_pkg not in cycle_pkg_set):
-                    external_deps_for_cycles.add(provider_pkg)
-                    changed = True
-    
-    # First, build external dependencies of cycles
-    if external_deps_for_cycles:
-        external_packages = [pkg for pkg in packages if pkg['name'] in external_deps_for_cycles]
-        # Simple topological sort for external dependencies
-        ext_graph = defaultdict(set)
-        ext_in_degree = defaultdict(int)
-        
-        for pkg in external_packages:
-            ext_in_degree[pkg['name']] = 0
-        
-        for pkg in external_packages:
-            pkg_name = pkg['name']
-            all_deps = []
-            for dep_type in ['depends', 'makedepends', 'checkdepends']:
-                all_deps.extend(pkg.get(dep_type, []))
-            
-            seen_ext_providers = set()
-            for dep_str in all_deps:
-                dep_name = extract_dep_name(dep_str)
-                # Resolve through provides (e.g., llvm-libs -> llvm)
-                resolved = dep_name
-                if dep_name not in external_deps_for_cycles and dep_name in all_provides:
-                    resolved = all_provides[dep_name]
-                if resolved in external_deps_for_cycles and resolved != pkg_name:
-                    if resolved not in seen_ext_providers:
-                        seen_ext_providers.add(resolved)
-                        ext_graph[resolved].add(pkg_name)
-                        ext_in_degree[pkg_name] += 1
-        
-        # Topological sort for external dependencies (level-by-level)
-        queue = deque()
-        for pkg in external_packages:
-            if ext_in_degree[pkg['name']] == 0:
-                queue.append((pkg['name'], current_stage))
-        
-        while queue:
-            next_queue = deque()
-            stage_packages = []
-            
-            while queue:
-                pkg_name, stage = queue.popleft()
-                if stage == current_stage:
-                    stage_packages.append(pkg_name)
-                else:
-                    next_queue.append((pkg_name, stage))
-            
-            if not stage_packages:
-                current_stage += 1
-                queue = next_queue
-                continue
-            
-            for pkg_name in stage_packages:
-                pkg = pkg_map[pkg_name].copy()
-                pkg['build_stage'] = current_stage
-                pkg['cycle_group'] = None
-                pkg['cycle_stage'] = None
-                pkg['_sequence'] = sequence_counter
-                sequence_counter += 1
-                result.append(pkg)
-                processed_packages.add(pkg_name)
-                
-                for dependent in ext_graph[pkg_name]:
-                    ext_in_degree[dependent] -= 1
-                    if ext_in_degree[dependent] == 0:
-                        next_queue.append((dependent, current_stage + 1))
-            
-            current_stage += 1
-            queue = next_queue
-    
-    # Now process cycles
-    for cycle_id, cycle_pkgs in enumerate(cycles):
-        # Add first build of cycle packages
-        for pkg_name in cycle_pkgs:
-            pkg = pkg_map[pkg_name].copy()
-            pkg['build_stage'] = current_stage
-            pkg['cycle_group'] = cycle_id
-            pkg['cycle_stage'] = 1
-            pkg['_sequence'] = sequence_counter
-            sequence_counter += 1
-            result.append(pkg)
-            processed_packages.add(pkg_name)
-        
-        # Add second build of cycle packages
-        for pkg_name in cycle_pkgs:
-            pkg = pkg_map[pkg_name].copy()
-            pkg['build_stage'] = current_stage + 1
-            pkg['cycle_group'] = cycle_id
-            pkg['cycle_stage'] = 2
-            pkg['_sequence'] = sequence_counter
-            sequence_counter += 1
-            result.append(pkg)
-        
-        current_stage += 2
-    
-    # Now process remaining packages with topological sort
-    remaining_packages = [pkg for pkg in packages if pkg['name'] not in processed_packages]
-    if remaining_packages:
-        # Build new graph without cycle packages
-        remaining_graph = defaultdict(set)
-        remaining_in_degree = defaultdict(int)
-        
-        for pkg in remaining_packages:
-            remaining_in_degree[pkg['name']] = 0
-        
-        for pkg in remaining_packages:
-            pkg_name = pkg['name']
-            all_deps = []
-            for dep_type in ['depends', 'makedepends', 'checkdepends']:
-                all_deps.extend(pkg.get(dep_type, []))
-            
-            # Remove duplicates to avoid counting the same dependency multiple times
-            seen_deps = set()
-            seen_providers = set()  # Track provider packages to avoid duplicate edges
-            for dep_str in all_deps:
-                dep_name = extract_dep_name(dep_str)
-                if dep_name in seen_deps or dep_name == pkg_name:  # Skip duplicates and self-deps
+                if dep_name in seen or dep_name == pkg_name:
                     continue
-                seen_deps.add(dep_name)
-                
-                provider_pkg = None
-                if dep_name in pkg_map:
-                    provider_pkg = dep_name
-                elif dep_name in all_provides:
-                    provider_pkg = all_provides[dep_name]
-                
-                # Create edge if dependency is in remaining packages OR was in a cycle (already built)
-                if provider_pkg and provider_pkg in pkg_map and provider_pkg != pkg_name:
-                    if provider_pkg in processed_packages:
-                        # Dependency was in a cycle, already satisfied
-                        continue
-                    elif any(p['name'] == provider_pkg for p in remaining_packages):
-                        # Skip if we already added an edge to this provider
-                        if provider_pkg in seen_providers:
-                            continue
-                        seen_providers.add(provider_pkg)
-                        
-                        # Dependency is in remaining packages
-                        remaining_graph[provider_pkg].add(pkg_name)
-                        remaining_in_degree[pkg_name] += 1
-        
-        # Topological sort for remaining packages
-        queue = deque()
-        for pkg in remaining_packages:
-            if remaining_in_degree[pkg['name']] == 0:
-                queue.append((pkg['name'], current_stage))
-        
-        while queue:
-            next_queue = deque()
-            stage_packages = []
-            
-            while queue:
-                pkg_name, stage = queue.popleft()
-                if stage == current_stage:
-                    stage_packages.append(pkg_name)
-                else:
-                    next_queue.append((pkg_name, stage))
-            
-            if not stage_packages:
-                current_stage += 1
-                queue = next_queue
-                continue
-            
-            for pkg_name in stage_packages:
+                seen.add(dep_name)
+                provider = _resolve_dep(dep_name)
+                if provider and provider != pkg_name:
+                    yield provider
+
+    # Build dependency graph: edge A -> B means A must be built before B
+    G = nx.DiGraph()
+    G.add_nodes_from(pkg_map.keys())
+
+    for pkg in packages:
+        for provider in _get_all_deps(pkg):
+            G.add_edge(provider, pkg['name'])
+
+    # Add transitive dependencies through packages NOT in the build list
+    if all_x86_packages or all_target_packages:
+        for pkg in packages:
+            pkg_name = pkg['name']
+            for dep_type in ['depends', 'makedepends', 'checkdepends']:
+                for dep_str in pkg.get(dep_type, []):
+                    dep_name = extract_dep_name(dep_str)
+                    if dep_name in pkg_map:
+                        continue  # Direct dep already handled
+                    # Look up in full databases
+                    dep_pkg = None
+                    if all_x86_packages and dep_name in all_x86_packages:
+                        dep_pkg = all_x86_packages[dep_name]
+                    elif all_target_packages and dep_name in all_target_packages:
+                        dep_pkg = all_target_packages[dep_name]
+                    if dep_pkg:
+                        for trans_dep_str in dep_pkg.get('depends', []):
+                            trans_name = extract_dep_name(trans_dep_str)
+                            if trans_name in pkg_map and trans_name != pkg_name:
+                                G.add_edge(trans_name, pkg_name)
+
+    # Find cycles (strongly connected components with > 1 node or self-loops)
+    cycles = []
+    for scc in nx.strongly_connected_components(G):
+        if len(scc) > 1 or any(G.has_edge(n, n) for n in scc):
+            cycles.append(sorted(scc))  # Sort for determinism
+
+    # Sort cycles: most depended-upon first (by number of external reverse deps)
+    if cycles:
+        def _cycle_priority(cycle_pkgs):
+            cycle_set = set(cycle_pkgs)
+            count = 0
+            for pkg in packages:
+                if pkg['name'] in cycle_set:
+                    continue
+                for provider in _get_all_deps(pkg):
+                    if provider in cycle_set:
+                        count += 1
+                        break
+            return count
+        cycles.sort(key=_cycle_priority, reverse=True)
+
+    cycle_map = {}  # pkg_name -> cycle_id
+    cycle_pkg_set = set()
+    for cycle_id, cycle_pkgs in enumerate(cycles):
+        for pkg_name in cycle_pkgs:
+            cycle_map[pkg_name] = cycle_id
+            cycle_pkg_set.add(pkg_name)
+
+    # Contract each cycle into a single node for topological sorting
+    # Build condensed DAG: remove intra-cycle edges, collapse cycle nodes
+    condensed = G.copy()
+    for cycle_pkgs in cycles:
+        cycle_set = set(cycle_pkgs)
+        for u, v in list(condensed.edges()):
+            if u in cycle_set and v in cycle_set:
+                condensed.remove_edge(u, v)
+
+    # Assign stages using topological generations (level-by-level BFS)
+    result = []
+    sequence_counter = 0
+
+    try:
+        generations = list(nx.topological_generations(condensed))
+    except nx.NetworkXUnfeasible:
+        # Should not happen after cycle contraction, but handle gracefully
+        generations = [set(pkg_map.keys())]
+
+    # Map each package to its generation index
+    pkg_generation = {}
+    for gen_idx, gen_nodes in enumerate(generations):
+        for node in gen_nodes:
+            pkg_generation[node] = gen_idx
+
+    # Determine stage offsets: cycle packages need their external deps first,
+    # then 2 stages (pass 1 + pass 2), then remaining packages continue.
+    # We emit packages generation-by-generation. When we hit a cycle generation,
+    # we emit the cycle packages as two stages.
+
+    current_stage = 0
+    processed = set()
+    emitted_cycles = set()  # Track which cycles have been emitted
+
+    for gen_nodes in generations:
+        gen_set = set(gen_nodes)
+        non_cycle_in_gen = sorted(gen_set - cycle_pkg_set)
+        cycles_in_gen = {}  # cycle_id -> True (first appearance triggers full emission)
+
+        for node in gen_set & cycle_pkg_set:
+            cid = cycle_map[node]
+            if cid not in emitted_cycles:
+                cycles_in_gen[cid] = True
+
+        # Emit non-cycle packages at current stage
+        if non_cycle_in_gen:
+            for pkg_name in non_cycle_in_gen:
                 pkg = pkg_map[pkg_name].copy()
                 pkg['build_stage'] = current_stage
                 pkg['cycle_group'] = None
@@ -1177,36 +902,48 @@ def sort_by_build_order(packages, all_x86_packages=None, all_target_packages=Non
                 pkg['_sequence'] = sequence_counter
                 sequence_counter += 1
                 result.append(pkg)
-                
-                for dependent in remaining_graph[pkg_name]:
-                    remaining_in_degree[dependent] -= 1
-                    if remaining_in_degree[dependent] == 0:
-                        next_queue.append((dependent, current_stage + 1))
-            
+                processed.add(pkg_name)
             current_stage += 1
-            queue = next_queue
-    
-    # Sort by build stage, then by cycle stage, then by sequence (preserves topological order)
-    sorted_result = sorted(result, key=lambda x: (x['build_stage'], x.get('cycle_stage') or 0, x.get('_sequence', 0)))
-    
-    # Ensure all input packages are included in the result
-    result_names = {pkg['name'] for pkg in sorted_result}
-    missing_packages = []
+
+        # Emit cycle packages (pass 1 then pass 2) for each cycle first seen in this generation
+        for cycle_id in sorted(cycles_in_gen.keys()):
+            emitted_cycles.add(cycle_id)
+            cycle_pkgs = sorted(cycles[cycle_id])
+            # Pass 1
+            for pkg_name in cycle_pkgs:
+                pkg = pkg_map[pkg_name].copy()
+                pkg['build_stage'] = current_stage
+                pkg['cycle_group'] = cycle_id
+                pkg['cycle_stage'] = 1
+                pkg['_sequence'] = sequence_counter
+                sequence_counter += 1
+                result.append(pkg)
+                processed.add(pkg_name)
+            current_stage += 1
+            # Pass 2
+            for pkg_name in cycle_pkgs:
+                pkg = pkg_map[pkg_name].copy()
+                pkg['build_stage'] = current_stage
+                pkg['cycle_group'] = cycle_id
+                pkg['cycle_stage'] = 2
+                pkg['_sequence'] = sequence_counter
+                sequence_counter += 1
+                result.append(pkg)
+            current_stage += 1
+
+    # Ensure all input packages are included (safety net)
+    result_names = {pkg['name'] for pkg in result}
     for pkg in packages:
         if pkg['name'] not in result_names:
             pkg_copy = pkg.copy()
             pkg_copy['build_stage'] = 0
             pkg_copy['cycle_group'] = None
             pkg_copy['cycle_stage'] = None
-            missing_packages.append(pkg_copy)
-    
-    if missing_packages:
-        # Insert missing packages at the beginning (stage 0)
-        sorted_result = missing_packages + sorted_result
-        # Re-sort to maintain proper ordering
-        sorted_result = sorted(sorted_result, key=lambda x: (x['build_stage'], x.get('cycle_stage') or 0, x.get('_sequence', 0)))
-    
-    return sorted_result
+            result.insert(0, pkg_copy)
+
+    # Sort by stage, cycle_stage, sequence
+    result.sort(key=lambda x: (x['build_stage'], x.get('cycle_stage') or 0, x.get('_sequence', 0)))
+    return result
 
 if __name__ == "__main__":
     # Clean up state from previous builds
