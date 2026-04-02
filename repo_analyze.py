@@ -103,7 +103,7 @@ def find_outdated_any_packages(target_by_basename, target_packages, x86_bases, t
             # Only report if target package is 'any' AND x86_64 package is also 'any'
             if target_pkg_arch == 'any' and x86_arch == 'any':
                 try:
-                    if AlpmPackageVersion(pkg['version']) < AlpmPackageVersion(x86_version):
+                    if is_version_newer(pkg['version'], x86_version):
                         outdated.append(f"{pkg_name}: {target_arch}={pkg['version']}, x86_64={x86_version}")
                 except Exception:
                     pass
