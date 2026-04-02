@@ -454,7 +454,7 @@ echo "CHECKDEPENDS_END"
         packages = data.get('packages', [])
         if not packages:
             print("No packages to build")
-            return
+            return 0
         
         # Apply blacklist filtering
         if blacklist_file:
@@ -478,7 +478,7 @@ echo "CHECKDEPENDS_END"
         
         if not packages:
             print("No packages to build after filtering")
-            return
+            return 0
         
         # Handle continue mode
         start_index = 0
@@ -494,7 +494,7 @@ echo "CHECKDEPENDS_END"
                         Path("last_successful.txt").unlink()
                     except FileNotFoundError:
                         pass
-                    return
+                    return 0
                 next_pkg_name = packages[start_index]['name']
                 print(f"Continuing from package {start_index + 1}: {next_pkg_name}")
             else:
