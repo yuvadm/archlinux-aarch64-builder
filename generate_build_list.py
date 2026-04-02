@@ -848,14 +848,31 @@ def sort_by_build_order(packages, all_x86_packages=None, all_target_packages=Non
             cycle_map[pkg_name] = cycle_id
             cycle_pkg_set.add(pkg_name)
 
-    # Contract each cycle into a single node for topological sorting
-    # Build condensed DAG: remove intra-cycle edges, collapse cycle nodes
+    # Contract each cycle into a single representative node for topological sorting.
+    # We pick the first (sorted) member as the representative and redirect all
+    # external edges to/from cycle members through it, then remove the other members.
     condensed = G.copy()
-    for cycle_pkgs in cycles:
+    cycle_representative = {}  # cycle_id -> representative node name
+    for cycle_id, cycle_pkgs in enumerate(cycles):
+        rep = sorted(cycle_pkgs)[0]
+        cycle_representative[cycle_id] = rep
         cycle_set = set(cycle_pkgs)
-        for u, v in list(condensed.edges()):
-            if u in cycle_set and v in cycle_set:
-                condensed.remove_edge(u, v)
+        others = cycle_set - {rep}
+
+        # Redirect edges from external nodes into cycle members -> into rep
+        # Redirect edges from cycle members to external nodes -> from rep
+        for member in others:
+            for pred in list(condensed.predecessors(member)):
+                if pred not in cycle_set:
+                    condensed.add_edge(pred, rep)
+            for succ in list(condensed.successors(member)):
+                if succ not in cycle_set:
+                    condensed.add_edge(rep, succ)
+            condensed.remove_node(member)
+
+        # Remove self-loops on the representative (from intra-cycle edges)
+        if condensed.has_edge(rep, rep):
+            condensed.remove_edge(rep, rep)
 
     # Assign stages using topological generations (level-by-level BFS)
     result = []
@@ -865,32 +882,20 @@ def sort_by_build_order(packages, all_x86_packages=None, all_target_packages=Non
         generations = list(nx.topological_generations(condensed))
     except nx.NetworkXUnfeasible:
         # Should not happen after cycle contraction, but handle gracefully
-        generations = [set(pkg_map.keys())]
+        generations = [set(condensed.nodes())]
 
-    # Map each package to its generation index
-    pkg_generation = {}
-    for gen_idx, gen_nodes in enumerate(generations):
-        for node in gen_nodes:
-            pkg_generation[node] = gen_idx
+    # Build a set of representative nodes for quick lookup
+    rep_to_cycle = {rep: cid for cid, rep in cycle_representative.items()}
 
-    # Determine stage offsets: cycle packages need their external deps first,
-    # then 2 stages (pass 1 + pass 2), then remaining packages continue.
-    # We emit packages generation-by-generation. When we hit a cycle generation,
-    # we emit the cycle packages as two stages.
-
+    # Emit packages generation-by-generation. When we hit a cycle representative,
+    # we emit all cycle members as two stages (pass 1 + pass 2).
     current_stage = 0
     processed = set()
-    emitted_cycles = set()  # Track which cycles have been emitted
 
     for gen_nodes in generations:
         gen_set = set(gen_nodes)
-        non_cycle_in_gen = sorted(gen_set - cycle_pkg_set)
-        cycles_in_gen = {}  # cycle_id -> True (first appearance triggers full emission)
-
-        for node in gen_set & cycle_pkg_set:
-            cid = cycle_map[node]
-            if cid not in emitted_cycles:
-                cycles_in_gen[cid] = True
+        non_cycle_in_gen = sorted(gen_set - set(rep_to_cycle.keys()))
+        cycle_reps_in_gen = sorted(gen_set & set(rep_to_cycle.keys()))
 
         # Emit non-cycle packages at current stage
         if non_cycle_in_gen:
@@ -905,9 +910,9 @@ def sort_by_build_order(packages, all_x86_packages=None, all_target_packages=Non
                 processed.add(pkg_name)
             current_stage += 1
 
-        # Emit cycle packages (pass 1 then pass 2) for each cycle first seen in this generation
-        for cycle_id in sorted(cycles_in_gen.keys()):
-            emitted_cycles.add(cycle_id)
+        # Emit cycle packages (pass 1 then pass 2) for each cycle representative in this generation
+        for rep in cycle_reps_in_gen:
+            cycle_id = rep_to_cycle[rep]
             cycle_pkgs = sorted(cycles[cycle_id])
             # Pass 1
             for pkg_name in cycle_pkgs:
