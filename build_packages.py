@@ -81,6 +81,9 @@ class PackageBuilder:
         if self.current_process:
             self.current_process.terminate()
             self.current_process.kill()
+        self.cleanup_temp_copies()
+        sys.exit(1)
+
     def cleanup_temp_copies(self):
         """Clean up all temporary chroots"""
         with self.temp_copies_lock:
@@ -92,9 +95,6 @@ class PackageBuilder:
                     self.temp_copies.remove(temp_copy)
                 except Exception as e:
                     print(f"Warning: Failed to cleanup chroot {temp_copy}: {e}")
-
-        self.cleanup_temp_copies()
-        sys.exit(1)
     
 
     def setup_chroot(self):
@@ -868,12 +868,12 @@ done
                     subprocess.run([
                         "sudo", "rm", "--recursive", "--force", "--one-file-system", str(temp_copy_path)
                     ], check=True)
-                    self.temp_copies.remove(temp_copy_path)
                 except subprocess.CalledProcessError as e:
                     print(f"Warning: Failed to cleanup chroot {temp_copy_path}: {e}")
                 except Exception as e:
                     print(f"Error during cleanup: {e}")
                 finally:
+                    # Always remove from tracking list regardless of rm success
                     try:
                         self.temp_copies.remove(temp_copy_path)
                     except ValueError:
