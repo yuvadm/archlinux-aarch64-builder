@@ -24,7 +24,7 @@ import threading
 import tarfile
 import concurrent.futures
 from pathlib import Path
-from packaging import version
+from alpm.alpm_types import FullVersion as AlpmFullVersion, PackageVersion as AlpmPackageVersion
 
 # Load configuration
 config = configparser.ConfigParser()
@@ -113,111 +113,42 @@ def safe_path_join(base: Path, user_input: str) -> Path:
         raise ValueError("Path traversal detected")
     return path
 
+def _alpm_vercmp(version1: str, version2: str) -> int:
+    """
+    Compare two Arch Linux version strings using libalpm.
+    Returns: -1 if version1 < version2, 0 if equal, 1 if version1 > version2
+    """
+    try:
+        v1 = AlpmFullVersion.from_str(version1)
+        v2 = AlpmFullVersion.from_str(version2)
+        return v1.vercmp(v2)
+    except Exception:
+        # Fallback to vercmp binary for edge cases (e.g. missing pkgrel)
+        try:
+            result = subprocess.run(
+                ['vercmp', version1, version2],
+                capture_output=True, text=True, timeout=5
+            )
+            if result.returncode == 0:
+                val = int(result.stdout.strip())
+                return -1 if val < 0 else (1 if val > 0 else 0)
+        except Exception:
+            pass
+        # Last resort: string comparison
+        return -1 if version1 < version2 else (1 if version1 > version2 else 0)
+
+
 class ArchVersionComparator:
-    """Centralized version comparison for Arch Linux packages"""
-    
+    """Centralized version comparison for Arch Linux packages using libalpm."""
+
     @staticmethod
     def compare(version1: str, version2: str) -> int:
-        """
-        Compare two Arch Linux version strings.
-        Returns: -1 if version1 < version2, 0 if equal, 1 if version1 > version2
-        """
-        epoch1, ver1 = ArchVersionComparator._split_epoch_version(version1)
-        epoch2, ver2 = ArchVersionComparator._split_epoch_version(version2)
-        
-        # Compare epochs first
-        if epoch1 != epoch2:
-            return -1 if epoch1 < epoch2 else 1
-        
-        # Handle git revision versions
-        if ArchVersionComparator._has_git_revision(ver1) or ArchVersionComparator._has_git_revision(ver2):
-            return ArchVersionComparator._compare_git_versions(ver1, ver2)
-        
-        # Use packaging.version for standard versions
-        try:
-            v1 = version.parse(ver1)
-            v2 = version.parse(ver2)
-            if v1 < v2:
-                return -1
-            elif v1 > v2:
-                return 1
-            return 0
-        except Exception:
-            # Fallback: split on dots and compare numerically where possible
-            try:
-                parts1 = ver1.split('.')
-                parts2 = ver2.split('.')
-                
-                # Compare each part numerically if possible
-                for i in range(max(len(parts1), len(parts2))):
-                    p1 = parts1[i] if i < len(parts1) else '0'
-                    p2 = parts2[i] if i < len(parts2) else '0'
-                    
-                    # Try numeric comparison first
-                    try:
-                        n1 = int(p1.split('-')[0].split('u')[0])
-                        n2 = int(p2.split('-')[0].split('u')[0])
-                        if n1 != n2:
-                            return -1 if n1 < n2 else 1
-                    except ValueError:
-                        # Fall back to string comparison for this part
-                        if p1 != p2:
-                            return -1 if p1 < p2 else 1
-                
-                # If all parts are equal, fall back to full string comparison
-                return -1 if ver1 < ver2 else (1 if ver1 > ver2 else 0)
-            except Exception:
-                # Final fallback to string comparison
-                return -1 if ver1 < ver2 else (1 if ver1 > ver2 else 0)
-    
+        return _alpm_vercmp(version1, version2)
+
     @staticmethod
     def is_newer(current_version: str, target_version: str) -> bool:
         """Return True if target_version is newer than current_version"""
-        return ArchVersionComparator.compare(current_version, target_version) < 0
-    
-    @staticmethod
-    def _split_epoch_version(version_str: str) -> tuple:
-        """Split version string into epoch and version parts"""
-        if ':' in version_str:
-            epoch_str, ver_str = version_str.split(':', 1)
-            return int(epoch_str), ver_str
-        return 0, version_str
-    
-    @staticmethod
-    def _has_git_revision(version_str: str) -> bool:
-        """Check if version contains git revision marker"""
-        return '+r' in version_str
-    
-    @staticmethod
-    def _compare_git_versions(ver1: str, ver2: str) -> int:
-        """Compare versions that may contain git revisions"""
-        # Extract base versions
-        base1 = re.split(r'\+r\d+', ver1)[0]
-        base2 = re.split(r'\+r\d+', ver2)[0]
-        
-        try:
-            base_v1 = version.parse(base1)
-            base_v2 = version.parse(base2)
-            
-            if base_v1 != base_v2:
-                return -1 if base_v1 < base_v2 else 1
-            
-            # Same base version, compare revision numbers
-            r1_match = re.search(r'\+r(\d+)', ver1)
-            r2_match = re.search(r'\+r(\d+)', ver2)
-            
-            if r1_match and r2_match:
-                r1 = int(r1_match.group(1))
-                r2 = int(r2_match.group(1))
-                return -1 if r1 < r2 else (1 if r1 > r2 else 0)
-            elif r1_match and not r2_match:
-                return 1  # Git revision is newer than release
-            elif not r1_match and r2_match:
-                return -1  # Release is older than git revision
-            
-            return 0
-        except Exception:
-            return -1 if ver1 < ver2 else (1 if ver1 > ver2 else 0)
+        return _alpm_vercmp(current_version, target_version) < 0
 
 def is_version_newer(current_version: str, target_version: str) -> bool:
     """Return True if target_version is newer than current_version"""
@@ -687,9 +618,12 @@ def compare_bin_package_versions(provided_version, x86_version):
         provided_base = extract_version_only(provided_version)
         x86_base = extract_version_only(x86_version)
         
-        if is_version_newer(provided_base, x86_base):
+        # Use AlpmPackageVersion for pkgver-only comparisons (no pkgrel)
+        pv = AlpmPackageVersion(provided_base)
+        xv = AlpmPackageVersion(x86_base)
+        if pv < xv:
             return -1  # provided is older
-        elif is_version_newer(x86_base, provided_base):
+        elif pv > xv:
             return 1   # provided is newer
         else:
             return 0   # equal

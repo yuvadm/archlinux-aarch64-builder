@@ -4,7 +4,7 @@
 import argparse
 import fnmatch
 from pathlib import Path
-from packaging import version
+from alpm.alpm_types import PackageVersion as AlpmPackageVersion
 
 from utils import (
     load_blacklist, get_target_architecture, is_version_newer,
@@ -103,7 +103,7 @@ def find_outdated_any_packages(target_by_basename, target_packages, x86_bases, t
             # Only report if target package is 'any' AND x86_64 package is also 'any'
             if target_pkg_arch == 'any' and x86_arch == 'any':
                 try:
-                    if version.parse(pkg['version']) < version.parse(x86_version):
+                    if AlpmPackageVersion(pkg['version']) < AlpmPackageVersion(x86_version):
                         outdated.append(f"{pkg_name}: {target_arch}={pkg['version']}, x86_64={x86_version}")
                 except Exception:
                     pass
@@ -198,7 +198,7 @@ def get_bin_package_version_info(basename, target_data, x86_packages):
         return f" \033[32m[matches x86_64 {x86_counterpart}]\033[0m"
     
     try:
-        if version.parse(target_pkgver) > version.parse(x86_pkgver):
+        if AlpmPackageVersion(target_pkgver) > AlpmPackageVersion(x86_pkgver):
             return f" \033[36m[NEWER than x86_64 {x86_counterpart}: {x86_version}]\033[0m"
         return f" \033[31m[OUTDATED - x86_64 {x86_counterpart}: {x86_version}]\033[0m"
     except Exception:

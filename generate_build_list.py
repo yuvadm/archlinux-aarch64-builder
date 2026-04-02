@@ -33,7 +33,6 @@ import re
 import shutil
 import tarfile
 from pathlib import Path
-from packaging import version
 from utils import (
     load_blacklist, load_x86_64_packages, load_target_arch_packages,
     validate_package_name, safe_path_join, is_version_newer,
